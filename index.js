@@ -208,7 +208,7 @@ export async function listSessions(home, options = {}) {
       membership.set(sid, {
         workspaceId: wid,
         workspaceTitle: w.title ?? null,
-        workspacePath: w.path ?? null,
+        workspacePath: workspaceDirectory(ws, w),
       })
     }
   }
@@ -268,7 +268,23 @@ export async function readWorkspaceState(home) {
   if (!Array.isArray(j.global.pinnedSessionIds)) j.global.pinnedSessionIds = []
   if (!j.tables) j.tables = {}
   if (!j.tables.workspaces) j.tables.workspaces = {}
+  if (!j.tables.environments) j.tables.environments = {}
   return j
+}
+
+/**
+ * DSH 0.4 (workspace storage v3): a workspace no longer carries a `path`.
+ * Its `defaultEnvironmentId` names an environment whose `resources` list the
+ * directories it owns, the first being the main directory. Older stores
+ * (v2) still carry `path` directly, so keep that as a fallback.
+ */
+export function workspaceDirectory(ws, workspace) {
+  const environments = ws?.tables?.environments ?? {}
+  const envId = workspace?.defaultEnvironmentId
+  const env = envId ? environments[envId] : null
+  const dir = (env?.resources ?? []).find((r) => r && r.kind === 'dir' && typeof r.path === 'string')
+  if (dir) return dir.path
+  return typeof workspace?.path === 'string' ? workspace.path : null
 }
 
 /** Atomic write: temp file in the same directory, then rename over the target. */
@@ -325,7 +341,9 @@ export async function backupSession(home, sessionId) {
   const ws = await readWorkspaceState(home)
   let membership = null
   for (const [wid, w] of Object.entries(ws.tables.workspaces || {})) {
-    if ((w.sessionIds || []).includes(id)) membership = { workspaceId: wid, workspacePath: w.path }
+    if ((w.sessionIds || []).includes(id)) {
+      membership = { workspaceId: wid, workspacePath: workspaceDirectory(ws, w) }
+    }
   }
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -501,7 +519,9 @@ function registerRoute(ctx, home) {
         if (req.method === 'POST' && sub === 'delete') {
           const body = await readBody(req)
           if (!body.id) return sendJson(res, 400, { error: 'id is required' })
-          return sendJson(res, 200, await deleteSession(home, body.id))
+          const result = await deleteSession(home, body.id)
+          refreshAfter(ctx, 'delete', result.id)
+          return sendJson(res, 200, result)
         }
         if (req.method === 'POST' && sub === 'backup') {
           const body = await readBody(req)
@@ -511,7 +531,9 @@ function registerRoute(ctx, home) {
         if (req.method === 'POST' && sub === 'restore') {
           const body = await readBody(req)
           if (!body.backup) return sendJson(res, 400, { error: 'backup is required' })
-          return sendJson(res, 200, await restoreSession(home, body.backup))
+          const result = await restoreSession(home, body.backup)
+          refreshAfter(ctx, 'restore', result.id)
+          return sendJson(res, 200, result)
         }
         return sendJson(res, 404, { error: 'unknown session-manager route' })
       } catch (err) {
@@ -600,16 +622,47 @@ function registerTool(ctx, home) {
       if (action === 'delete') {
         if (!args.id) throw new Error('id is required for delete')
         const r = await deleteSession(home, args.id)
+        refreshAfter(ctx, 'delete', r.id)
         return `deleted ${r.id} (backup kept at ${r.backupDir})`
       }
       if (action === 'restore') {
         if (!args.backup) throw new Error('backup is required for restore')
         const r = await restoreSession(home, args.backup)
+        refreshAfter(ctx, 'restore', r.id)
         return `restored ${r.id} -> ${r.restoredTo}`
       }
       throw new Error(`unknown session_manager action: ${action}`)
     },
   })
+}
+
+/**
+ * Tell the client session list that a session changed behind its back.
+ *
+ * The client keeps its own copy in `sessions.list`, fed by the host
+ * `api-session` catalog, and nothing announces a disk-level change: the host
+ * re-reads the corpus on every `list`, but the browser only pulls when told to.
+ *
+ * - delete: emit `api-session/removed` with the id, exactly the shape the
+ *   session controller emits on `session/disposed`. The client drops the row
+ *   immediately, in every connected browser.
+ * - restore: there is no attached Session to summarize, and `api-session/added`
+ *   expects a full summary object, so emitting a hand-built one would produce a
+ *   half-empty row. The client's own `sessions.refresh()` pulls the
+ *   authoritative list from the disk-backed host catalog instead.
+ */
+export function refreshAfter(ctx, kind, sessionId) {
+  if (kind !== 'delete') return
+  const args = ['api-session/removed', sessionId]
+  try {
+    if (typeof ctx?.emit === 'function') {
+      ctx.emit(...args)
+      return
+    }
+    ctx?.events?.dispatch?.('emit', args)
+  } catch (err) {
+    console.error(`[session-manager] api-session/removed emit skipped: ${err?.message ?? err}`)
+  }
 }
 
 function renderSessionList(sessions, total) {

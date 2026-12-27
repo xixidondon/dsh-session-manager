@@ -17,10 +17,12 @@
     "cordis.patch.yml",
     "locale/",
     "docs/",
-    "icon.svg"
+    "icon.svg",
+    "README.md",
+    "README.zh.md"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.1"
+    "dsh": "^0.4.0-rc.1"
   },
   "dsh": {
     "bundle": {

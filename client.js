@@ -263,7 +263,7 @@ window.__ModuleLoader__.load({
 
     // ---- the browser -------------------------------------------------------
 
-    function SessionBrowser(react) {
+    function SessionBrowser(react, ctx) {
       var h = react.createElement;
 
       return function SessionBrowserPanel() {
@@ -360,6 +360,22 @@ window.__ModuleLoader__.load({
           );
         });
 
+        // DSH keeps its own session list in this client, and it is fed by the
+        // host catalog — removing files on disk does not notify it. After a
+        // mutation, ask the host to re-read its catalog so the sidebar drops or
+        // re-adds the row without a page reload. The host half is the authority
+        // on disk; this only nudges the list.
+        var syncHost = function () {
+          var sessions = ctx && ctx.sessions;
+          if (!sessions || typeof sessions.refresh !== 'function') return;
+          try {
+            var pending = sessions.refresh();
+            if (pending && typeof pending.catch === 'function') pending.catch(function () {});
+          } catch (error) {
+            console.warn('[session-manager] host session refresh failed: ' + error);
+          }
+        };
+
         var act = function (kind, payload) {
           setBusy(true);
           setNote('');
@@ -369,6 +385,7 @@ window.__ModuleLoader__.load({
               if (kind === 'delete') setNote(t.deleted + ' ' + result.backupDir);
               else if (kind === 'backup') setNote(t.backed + ' ' + result.backupDir);
               else setNote(t.restored + ' ' + result.id);
+              if (kind !== 'backup') syncHost();
               return load();
             })
             .catch(function (error) {
@@ -597,7 +614,7 @@ window.__ModuleLoader__.load({
         return;
       }
 
-      var Panel = SessionBrowser(react);
+      var Panel = SessionBrowser(react, ctx);
 
       // Mount unconditionally: a probe of the host route would race the host
       // half's own registration, and a 404 is already surfaced in the panel.
@@ -612,7 +629,9 @@ window.__ModuleLoader__.load({
     exports.apply = apply;
     // Cordis only hands a service to the context it is declared in: without
     // 'slots' here ctx.slots is undefined inside apply and nothing registers.
-    exports.inject = ['slots'];
+    // 'sessions' is the client-side session service used to refresh the DSH
+    // sidebar list after a delete or restore.
+    exports.inject = ['slots', 'sessions'];
     exports.name = NS;
     return module.exports;
   },
