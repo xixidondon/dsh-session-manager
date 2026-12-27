@@ -12,7 +12,8 @@ DeepSeek Harness ships with a session list, but it has no in-app way to clean up
 - **Search** sessions by title, id or project directory.
 - **Back up** a session to a portable `session-manager/backups/<id>@<stamp>/` folder (`session/` + `projection.json` + `manifest.json`).
 - **Restore** a backup back into the session store, re-registering it in `workspace.json`.
-- **Delete** safely: the session is backed up first, then removed from `workspace.json`, then its files are removed — a partial failure can never leave a dangling membership entry, and every delete is reversible from its backup.
+- **Delete** safely: the session is backed up first, then removed from `workspace.json`, then its files are removed — a partial failure can never leave a dangling membership entry, and every delete is reversible from its backup. Deleting is refused while the session is **opened/activated in DSH** (a live Agent exists), because removing a live session's files leaves the open view and the sidebar out of sync.
+- **Titles survive backups**: each backup manifest records the session's original title, so the backups list shows the real title instead of a bare session id (older manifests without a title are resolved from the backed-up projection).
 - **Keep the host UI in sync**: after a delete or restore the plugin asks DSH to refresh its own session list, so a deleted session disappears from the sidebar without a page reload.
 - **Sidebar button + agent tool**: the same operations are available to the agent as `session_manager`, and to you as a sidebar-foot button.
 

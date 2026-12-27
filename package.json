@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-session-manager",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Session manager for DeepSeek Harness: list, inspect, back up, delete and restore sessions from the sidebar, without touching the DSH install.",
   "type": "module",

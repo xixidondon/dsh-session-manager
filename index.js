@@ -17,6 +17,41 @@ export const inject = []
 const API_PREFIX = '/session-manager'
 
 // ---------------------------------------------------------------------------
+// live session guard
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether a session is currently opened/activated in the running DSH host.
+ *
+ * A session opened in the desktop app is attached as a live Agent in
+ * `ctx.agents`; a session that was never opened (only persisted on disk) has
+ * no Agent. Deleting a live session's files leaves the open view and the
+ * sidebar out of sync, so deletion is refused while the Agent exists.
+ *
+ * @returns {boolean} true when the session has a live Agent right now.
+ */
+export function isSessionLive(ctx, sessionId) {
+  if (!ctx || !sessionId) return false
+  const agents = typeof ctx.get === 'function' ? ctx.get('agents') : ctx.agents
+  if (!agents || typeof agents.get !== 'function') return false
+  try {
+    return agents.get(sessionId) !== undefined
+  } catch {
+    return false
+  }
+}
+
+/** Error raised when a delete is refused because the session is live. */
+export class SessionLiveError extends Error {
+  constructor(sessionId) {
+    super(`会话当前已激活/正在桌面端打开（${sessionId}），已停止删除。请先在 DSH 中关闭或切换到其他会话后再删除。`)
+    this.name = 'SessionLiveError'
+    this.code = 'SESSION_LIVE'
+    this.sessionId = sessionId
+  }
+}
+
+// ---------------------------------------------------------------------------
 // storage resolution
 // ---------------------------------------------------------------------------
 
@@ -371,6 +406,19 @@ export async function backupSession(home, sessionId) {
     manifest.hadProjection = true
   }
 
+  // the original session title, read from the projection cache so the backup
+  // list can show it instead of a bare session id (the projection is copied
+  // above, but reading it before the copy keeps this independent of it)
+  try {
+    const projection = await readProjection(home, id)
+    const title =
+      (typeof projection?.title === 'string' && projection.title.trim()) ||
+      (typeof projection?.titleSnapshot === 'string' && projection.titleSnapshot.trim()) ||
+      (typeof projection?.titleSnapshot?.title === 'string' && projection.titleSnapshot.title.trim()) ||
+      ''
+    if (title) manifest.title = title
+  } catch {}
+
   await writeJsonAtomic(path.join(backupDir, 'manifest.json'), manifest)
   return { id, backupDir, manifest }
 }
@@ -458,10 +506,47 @@ export async function listBackups(home) {
     try {
       manifest = JSON.parse(await fsp.readFile(path.join(dir, 'manifest.json'), 'utf8'))
     } catch {}
+    if (manifest && !manifest.title) {
+      // older manifests did not store the title; fall back to the projection
+      // snapshot kept in the backup, then to the live projection cache
+      manifest.title = await readBackupTitle(home, dir, manifest)
+    }
     out.push({ backup: n.name, dir, manifest })
   }
   out.sort((a, b) => (b.manifest?.backedUpAt ?? '').localeCompare(a.manifest?.backedUpAt ?? ''))
   return out
+}
+
+function titleFromProjection(j) {
+  if (!j) return ''
+  const rows = j?.record?.rows || {}
+  const val = (k) => rows[k]?.val ?? null
+  const pick = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '')
+  return pick(val('title')) || pick(val('titleSnapshot')) || pick(val('titleSnapshot')?.title) || ''
+}
+
+/** Resolve a backup's original title from its projection snapshot or the cache. */
+async function readBackupTitle(home, backupDir, manifest) {
+  const snapshot = path.join(backupDir, 'projection.json')
+  if (await fileExists(snapshot)) {
+    try {
+      const title = titleFromProjection(JSON.parse(await fsp.readFile(snapshot, 'utf8')))
+      if (title) return title
+    } catch {}
+  }
+  const id = manifest?.id
+  if (id) {
+    try {
+      const projection = await readProjection(home, id)
+      const title =
+        (typeof projection?.title === 'string' && projection.title.trim()) ||
+        (typeof projection?.titleSnapshot === 'string' && projection.titleSnapshot.trim()) ||
+        (typeof projection?.titleSnapshot?.title === 'string' && projection.titleSnapshot.title.trim()) ||
+        ''
+      if (title) return title
+    } catch {}
+  }
+  return ''
 }
 
 // ---------------------------------------------------------------------------
@@ -519,6 +604,13 @@ function registerRoute(ctx, home) {
         if (req.method === 'POST' && sub === 'delete') {
           const body = await readBody(req)
           if (!body.id) return sendJson(res, 400, { error: 'id is required' })
+          if (isSessionLive(ctx, body.id)) {
+            return sendJson(res, 409, {
+              error: 'session is live (opened in DSH); close or switch away from it before deleting',
+              code: 'SESSION_LIVE',
+              sessionId: body.id,
+            })
+          }
           const result = await deleteSession(home, body.id)
           refreshAfter(ctx, 'delete', result.id)
           return sendJson(res, 200, result)
@@ -611,7 +703,7 @@ function registerTool(ctx, home) {
       if (action === 'backups') {
         const backups = await listBackups(home)
         return backups
-          .map((b) => `${b.backup}\t${b.manifest?.id ?? ''}\t${b.manifest?.backedUpAt ?? ''}`)
+          .map((b) => `${b.backup}\t${b.manifest?.id ?? ''}\t${b.manifest?.title ?? ''}\t${b.manifest?.backedUpAt ?? ''}`)
           .join('\n') || 'no backups'
       }
       if (action === 'backup') {
@@ -621,6 +713,7 @@ function registerTool(ctx, home) {
       }
       if (action === 'delete') {
         if (!args.id) throw new Error('id is required for delete')
+        if (isSessionLive(ctx, args.id)) throw new SessionLiveError(args.id)
         const r = await deleteSession(home, args.id)
         refreshAfter(ctx, 'delete', r.id)
         return `deleted ${r.id} (backup kept at ${r.backupDir})`

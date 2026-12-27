@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({
         backed: '已备份到',
         deleted: '已删除，备份保留在',
         restored: '已恢复',
+        liveBlocked: '该会话当前已激活/正在桌面端打开，已停止删除。请先关闭或切换到其他会话后再删除。',
         backups: '备份',
         close: '关闭',
         failed: '操作失败',
@@ -65,6 +66,8 @@ window.__ModuleLoader__.load({
         backed: 'Backed up to',
         deleted: 'Deleted; backup kept at',
         restored: 'Restored',
+        liveBlocked:
+          'This session is currently active/opened in DSH. Deletion was stopped; close or switch away from it first.',
         backups: 'Backups',
         close: 'Close',
         failed: 'Failed',
@@ -118,7 +121,11 @@ window.__ModuleLoader__.load({
         : undefined;
       return fetch(API + path, init).then(function (r) {
         return r.json().then(function (payload) {
-          if (!r.ok) throw new Error(payload.error || r.statusText);
+          if (!r.ok) {
+            var error = new Error(payload.error || r.statusText);
+            error.code = payload.code || '';
+            throw error;
+          }
           return payload;
         });
       });
@@ -389,7 +396,8 @@ window.__ModuleLoader__.load({
               return load();
             })
             .catch(function (error) {
-              setNote(t.failed + ': ' + error.message);
+              if (kind === 'delete' && error && error.code === 'SESSION_LIVE') setNote(t.liveBlocked);
+              else setNote(t.failed + ': ' + error.message);
             })
             .then(function () {
               setBusy(false);
@@ -460,11 +468,16 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { style: { minWidth: 0 } },
-              h('div', { style: S.rowTitle }, b.manifest ? b.manifest.id : b.backup),
+              h(
+                'div',
+                { style: S.rowTitle },
+                (b.manifest && b.manifest.title) || (b.manifest ? b.manifest.id : b.backup),
+              ),
               h(
                 'div',
                 { style: S.rowMeta },
-                fmtDate(b.manifest && b.manifest.backedUpAt ? Date.parse(b.manifest.backedUpAt) : 0) +
+                (b.manifest && b.manifest.title ? (b.manifest.id ? b.manifest.id + '  ·  ' : '') : '') +
+                  fmtDate(b.manifest && b.manifest.backedUpAt ? Date.parse(b.manifest.backedUpAt) : 0) +
                   '  ·  ' +
                   (b.manifest && b.manifest.originalDir ? b.manifest.originalDir : ''),
               ),
